@@ -16,6 +16,17 @@ Two evaluation suites live here, each in its own subdirectory:
   same model on Path B; the only thing changing is the scaffolding.
   Output is a forest plot of per-study ATT estimates and CIs vs truth.
 
+- **`plm/`** — five-arm capability ablation for partially-linear θ on
+  synthetic datasets (prompt-only → scaffolded `notebooks/plm.ipynb`).
+  See `plm/README.md` for the run commands and headline aggregates.
+
+- **`hte/`** — five-arm capability ablation for the within-school
+  treatment-effect contrast by student category (prompt-only → scaffolded
+  `notebooks/econml-hte.ipynb`), against both the bundled ACIC-2018
+  "Learning Mindsets" data and a generated synthetic dataset with a strong,
+  exactly-known contrast. See `hte/README.md` for the run commands and
+  results.
+
 Shared at the top level:
 
 - **`acic2016`** — symlink to `../eval_datasets/acic2016`. Both evals

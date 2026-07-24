@@ -2,6 +2,35 @@
 
 All notable changes to the OCI Agent are noted here.
 
+## [0.2.0] — 2026-07-24
+
+### New capabilities: PLM and HTE estimands
+- `notebooks/plm.ipynb`: partially-linear model θ estimation (continuous
+  identity-link or binary log-odds effect) via DML, driven by `plans/plm.md`.
+- `notebooks/econml-hte.ipynb`: within-group CATE contrast (DRLearner AIPW →
+  fixed-effects OLS with cluster-robust SEs), driven by `plans/hte.md`.
+- `evals/plm/`: five-arm capability ablation (`prompt_only` → `prompt_data` →
+  `code_free` → `code_dml` → `scaffolded`) across 11 synthetic configs / 20 θ
+  coordinates. Scaffolded mean |bias| 0.040 / RMSE 0.058 / 18-of-20 95%
+  coverage vs. 0.818 / 1.084 / 1-of-20 for prompt-only.
+- `evals/hte/`: the same five-arm ablation against the bundled ACIC-2018
+  "Learning Mindsets" dataset and a new `generate_synthetic_hte.py` DGP with
+  a strong, exactly-known within-group contrast (±0.5) — added because the
+  mindset dataset's true contrast is near-zero (11 of 14 exactly 0) and
+  couldn't distinguish the arms.
+
+### Shared ablation infrastructure
+- `oci_agent/eval_plots.py`: one plotting/metrics module (interval score,
+  per-arm stats, forest + scatter rendering) shared by
+  `evals/baseline_vs_scaffolded/`, `evals/plm/`, and `evals/hte/`, so all
+  three estimands (ATT, PLM θ, HTE contrast) render through the same
+  layout and are directly comparable.
+- `oci_agent/_llm.py`: cross-transport LLM helper so ablation arms run
+  against either the Anthropic Messages API or an OpenAI-compatible
+  endpoint; defaults to `claude-sonnet-4-6`.
+- Unified five-arm keys/labels (`prompt_only`, `prompt_data`, `code_free`,
+  `code_dml`, `scaffolded`) across all three evals.
+
 ## [0.1.0] — 2026-05-28 (Initial public release)
 
 First public release of the actor–critic pipeline for observational
