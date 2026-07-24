@@ -1,0 +1,56 @@
+# Example spec for the within-group CATE-contrast notebook.
+#
+# Parameterizes notebooks/econml-hte.ipynb for a single CSV. Keys are uppercased
+# and injected into the notebook's configuration cell by oci_agent.nb_runner.
+#
+# The notebook fits a DRLearner and forms doubly-robust (AIPW) pseudo-outcomes,
+# then regresses the per-unit AIPW score on `contrast_covariate` with group fixed
+# effects (group_column) and cluster-robust SEs. Each coefficient is the CATE
+# difference between that level and the reference level, *within* groups — so
+# every group-constant term (the group-level treatment effect and group-level
+# covariates) is differenced out. The reference level defaults to the most frequent
+# level of `contrast_covariate`.
+#
+# The values below match the shipped example dataset (fetch it with
+# evals/hte/fetch_data.py); point them at your own columns to analyze other data.
+
+# ── Notebook ────────────────────────────────────────────────────────────────
+analysis_notebook: notebooks/econml-hte.ipynb
+
+# ── Data ────────────────────────────────────────────────────────────────────
+# CSV to analyze, relative to the repo root (fetch with evals/hte/fetch_data.py).
+data_path: evals/hte/data/synthetic_data.csv
+
+# Binary treatment column.
+treatment: Z
+
+# Outcome column.
+outcome: Y
+
+# ── Covariates ───────────────────────────────────────────────────────────────
+# Adjustment set for the nuisance models. Must exclude the treatment and outcome.
+covariates:
+  - S3
+  - C1
+  - C2
+  - C3
+  - XC
+  - X1
+  - X2
+  - X3
+  - X4
+  - X5
+
+# ── Within-group contrast ───────────────────────────────────────────────────
+# Discrete covariate whose within-group CATE contrast we estimate.
+contrast_covariate: C1
+
+# Grouping column defining the fixed effects.
+group_column: schoolid
+
+# Reference level for the contrast; leave unset (null) to use the most frequent level.
+reference_level: null
+
+# ── Reproducibility / compute ─────────────────────────────────────────────────
+seed: 1024
+n_jobs: 4

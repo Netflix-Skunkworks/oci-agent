@@ -1,0 +1,21 @@
+{
+  "n": 5726,
+  "p": 8,
+  "n_treatments": 3,
+  "model": "logistic",
+  "treatment": "binary",
+  "theta": [
+    1.815,
+    -1.417,
+    -0.458
+  ],
+  "seed": 160274,
+  "rho": 0.197,
+  "confounding_strength": 1.508,
+  "outcome_signal_strength": 1.475,
+  "sigma_t": 0.639,
+  "sigma_y": 0.519,
+  "treatment_error_corr": 0.302,
+  "treatment_prevalence": 0.496,
+  "outcome_prevalence": 0.551
+}

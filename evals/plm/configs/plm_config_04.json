@@ -1,0 +1,20 @@
+{
+  "n": 7403,
+  "p": 5,
+  "n_treatments": 2,
+  "model": "logistic",
+  "treatment": "continuous",
+  "theta": [
+    0.936,
+    -0.402
+  ],
+  "seed": 319341,
+  "rho": 0.183,
+  "confounding_strength": 1.551,
+  "outcome_signal_strength": 0.956,
+  "sigma_t": 1.24,
+  "sigma_y": 1.37,
+  "treatment_error_corr": 0.094,
+  "treatment_prevalence": 0.616,
+  "outcome_prevalence": 0.524
+}

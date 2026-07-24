@@ -1,0 +1,20 @@
+{
+  "n": 2503,
+  "p": 15,
+  "n_treatments": 2,
+  "model": "plm",
+  "treatment": "continuous",
+  "theta": [
+    -0.689,
+    0.306
+  ],
+  "seed": 554769,
+  "rho": 0.462,
+  "confounding_strength": 1.822,
+  "outcome_signal_strength": 1.21,
+  "sigma_t": 0.978,
+  "sigma_y": 0.971,
+  "treatment_error_corr": 0.059,
+  "treatment_prevalence": 0.582,
+  "outcome_prevalence": 0.66
+}

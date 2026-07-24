@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import anthropic
+from ._llm import chat
 
 _SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
 
@@ -94,9 +94,9 @@ class CritiqueResult:
 
 class Critic:
     def __init__(self, model: str = "claude-sonnet-4-6"):
-        # Anthropic() reads ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL from the
-        # environment; we don't supply defaults so the caller controls auth.
-        self.client = anthropic.Anthropic()
+        # Model calls go through oci_agent._llm.chat, which selects the Anthropic
+        # Messages API or an OpenAI-compatible endpoint (OPENAI_BASE_URL) from
+        # the environment — the caller controls auth and transport.
         self.model = model
         self.last_interaction: dict | None = None
 
@@ -119,14 +119,7 @@ class Critic:
             user_content += f"## Analysis Spec\n\n```yaml\n{spec_text}\n```\n\n---\n\n"
         user_content += f"## results.json\n\n```json\n{results[:40_000]}\n```"
 
-        response = self.client.messages.create(
-            model=self.model,
-            max_tokens=8192,
-            system=[{"type": "text", "text": _SYSTEM, "cache_control": {"type": "ephemeral"}}],
-            messages=[{"role": "user", "content": user_content}],
-        )
-
-        raw_text = response.content[0].text
+        raw_text = chat(_SYSTEM, user_content, self.model, max_tokens=8192)
         self.last_interaction = {
             "system": _SYSTEM[:500] + "..." if len(_SYSTEM) > 500 else _SYSTEM,
             "user_content": user_content[:3000] + "..." if len(user_content) > 3000 else user_content,

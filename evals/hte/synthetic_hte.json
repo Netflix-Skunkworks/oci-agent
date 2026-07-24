@@ -1,0 +1,49 @@
+{
+  "dataset": "synthetic_hte",
+  "n_rows": 10400,
+  "groups": 80,
+  "per_group": 130,
+  "levels": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "reference_level": 5,
+  "alpha": {
+    "0": 0.3,
+    "1": -0.5,
+    "2": 0.45,
+    "3": -0.2,
+    "4": 0.6,
+    "5": 0.0,
+    "6": -0.35,
+    "7": 0.15
+  },
+  "columns": {
+    "treatment": "Z",
+    "outcome": "Y",
+    "contrast_covariate": "C1",
+    "group_column": "schoolid",
+    "covariates": [
+      "S3",
+      "C1",
+      "C2",
+      "C3",
+      "XC",
+      "X1",
+      "X2",
+      "X3",
+      "X4",
+      "X5"
+    ]
+  },
+  "gamma_sd": 0.6,
+  "sigma_y": 1.0,
+  "school_confounding": 0.8,
+  "seed": 20260716
+}

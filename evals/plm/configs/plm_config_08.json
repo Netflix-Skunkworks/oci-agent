@@ -1,0 +1,20 @@
+{
+  "n": 7343,
+  "p": 8,
+  "n_treatments": 2,
+  "model": "plm",
+  "treatment": "binary",
+  "theta": [
+    -0.841,
+    1.797
+  ],
+  "seed": 918396,
+  "rho": 0.551,
+  "confounding_strength": 1.459,
+  "outcome_signal_strength": 1.819,
+  "sigma_t": 1.319,
+  "sigma_y": 1.876,
+  "treatment_error_corr": 0.117,
+  "treatment_prevalence": 0.55,
+  "outcome_prevalence": 0.657
+}
