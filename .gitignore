@@ -10,6 +10,14 @@ specs/smoketest/batch/
 # Bundled ACIC 2016 datasets (~2.5 GB) — fetched separately, see SETUP.md
 eval_datasets/
 
+# ACIC-2018 / mindset data — fetched by evals/hte/fetch_data.py (script versioned,
+# data is not).
+evals/hte/data/
+
+# Materialized PLM datasets — re-buildable from evals/plm/configs/ via
+# `python -m evals.plm.materialize`. The configs are versioned; the CSVs are not.
+evals/plm/data/
+
 # Python build & runtime artifacts
 __pycache__/
 *.py[cod]
@@ -35,3 +43,6 @@ dist/
 # Pre-open-source audit instructions (local working file for security/secret/PII
 # review before publishing; not for the public repo).
 AUDIT
+
+# Local dev working notes / feature specs (not for the public repo).
+.dev/

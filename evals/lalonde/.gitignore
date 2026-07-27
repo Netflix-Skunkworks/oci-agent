@@ -1,0 +1,9 @@
+# Generated artifacts (regenerable via emit.py / run.py)
+data_acic/
+output/
+output_sweep/
+specs/
+_val/
+__pycache__/
+output_ablation*/
+output_ablation*.log

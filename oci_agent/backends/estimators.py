@@ -5,7 +5,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.utils.validation import check_is_fitted
 
 
-class XGBEarlyStoppingRegressor(BaseEstimator, RegressorMixin):
+class XGBEarlyStoppingRegressor(RegressorMixin, BaseEstimator):
     """
     Class for gradient boosting regression with early stopping.
     """
@@ -98,7 +98,7 @@ class XGBEarlyStoppingRegressor(BaseEstimator, RegressorMixin):
         return getattr(self.estimator_, "best_score", None)
 
 
-class XGBEarlyStoppingClassifier(BaseEstimator, ClassifierMixin):
+class XGBEarlyStoppingClassifier(ClassifierMixin, BaseEstimator):
     """
     Class for gradient boosting classification with early stopping.
     """

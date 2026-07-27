@@ -5,8 +5,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import anthropic
 import yaml
+
+from ._llm import chat
 
 
 _DRAFT_SYSTEM = """\
@@ -51,9 +52,9 @@ class ActorResult:
 
 class Actor:
     def __init__(self, model: str = "claude-sonnet-4-6"):
-        # Anthropic() reads ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL from the
-        # environment; we don't supply defaults so the caller controls auth.
-        self.client = anthropic.Anthropic()
+        # Model calls go through oci_agent._llm.chat, which selects the Anthropic
+        # Messages API or an OpenAI-compatible endpoint (OPENAI_BASE_URL) from
+        # the environment — the caller controls auth and transport.
         self.model = model
         self.last_interaction: dict | None = None
 
@@ -74,6 +75,60 @@ class Actor:
         covariates = spec.get("covariates") or []
         if not covariates:
             raise ValueError("Validation failed: `covariates` is empty.")
+        nb = spec.get("analysis_notebook")
+        if not nb:
+            raise ValueError("Validation failed: `analysis_notebook` missing.")
+        if not Path(nb).exists():
+            raise ValueError(f"Validation failed: notebook not found: {nb}")
+
+        # HTE notebook: estimates a within-group CATE contrast (no ATE/ATT/ATO
+        # estimand toggles). Validate the treatment/outcome/contrast contract instead.
+        if str(nb).endswith("econml-hte.ipynb"):
+            treatment = spec.get("treatment")
+            outcome = spec.get("outcome")
+            if not treatment or not outcome:
+                raise ValueError("Validation failed: `treatment` and `outcome` are required.")
+            clash = [c for c in (treatment, outcome) if c in covariates]
+            if clash:
+                raise ValueError(
+                    f"Validation failed: treatment/outcome columns listed in covariates: {clash}."
+                )
+            contrast = spec.get("contrast_covariate")
+            if not contrast:
+                raise ValueError("Validation failed: `contrast_covariate` is empty.")
+            group = spec.get("group_column")
+            if not group:
+                raise ValueError("Validation failed: `group_column` is empty.")
+            return ActorResult(
+                spec=spec,
+                notes=(
+                    f"Validated HTE spec ({len(covariates)} covariates, "
+                    f"contrast `{contrast}` within `{group}`, notebook {nb})."
+                ),
+            )
+
+        # PLM notebook: estimates treatment coefficient(s) theta, so it has no
+        # ATE/ATT/ATO estimand toggles. Validate the theta contract instead.
+        if str(nb).endswith("plm.ipynb"):
+            treatments = spec.get("treatments") or (
+                [spec["treatment"]] if spec.get("treatment") else []
+            )
+            if not treatments:
+                raise ValueError("Validation failed: `treatments` is empty.")
+            outcome = spec.get("outcome")
+            clash = [c for c in (*treatments, outcome) if c and c in covariates]
+            if clash:
+                raise ValueError(
+                    f"Validation failed: treatment/outcome columns listed in covariates: {clash}."
+                )
+            return ActorResult(
+                spec=spec,
+                notes=(
+                    f"Validated PLM spec ({len(covariates)} covariates, "
+                    f"{len(treatments)} treatment(s), notebook {nb})."
+                ),
+            )
+
         treatment = spec.get("treatment")
         outcome = spec.get("outcome")
         if treatment and treatment in covariates:
@@ -85,21 +140,10 @@ class Actor:
         ato = spec.get("ato_threshold")
         if ato is not None and not (0 < ato < 0.5):
             raise ValueError(f"Validation failed: ato_threshold {ato} not in (0, 0.5).")
-        nb = spec.get("analysis_notebook")
-        if not nb:
-            raise ValueError("Validation failed: `analysis_notebook` missing.")
-        if not Path(nb).exists():
-            raise ValueError(f"Validation failed: notebook not found: {nb}")
         return ActorResult(spec=spec, notes=f"Validated spec ({len(covariates)} covariates, notebook {nb}).")
 
     def _call(self, system: str, user_content: str) -> ActorResult:
-        response = self.client.messages.create(
-            model=self.model,
-            max_tokens=8192,
-            system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-            messages=[{"role": "user", "content": user_content}],
-        )
-        raw = response.content[0].text
+        raw = chat(system, user_content, self.model, max_tokens=8192)
         self.last_interaction = {
             "system": system[:500] + "..." if len(system) > 500 else system,
             "user_content": user_content[:3000] + "..." if len(user_content) > 3000 else user_content,

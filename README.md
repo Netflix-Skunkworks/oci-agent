@@ -151,16 +151,16 @@ loop, Path B is a single Sonnet 4.6 call with no tools or skills.
 | Path | Contents |
 |---|---|
 | `oci_agent/`        | Installable Python package: actor, critic, runner, CLI (`oci_agent.agent`), and backend helpers (`oci_agent.backends.{econml,utils,estimators}`) |
-| `notebooks/`        | Analysis notebooks (e.g. `econml.ipynb`). Notebook code imports backends from the installed `oci_agent.backends` package — no sys.path gymnastics |
+| `notebooks/`        | Analysis notebooks: `econml.ipynb` (ATE/ATT/ATO on ACIC 2016), `plm.ipynb` (partially-linear θ), `econml-hte.ipynb` (within-group CATE contrast). Notebook code imports backends from the installed `oci_agent.backends` package — no sys.path gymnastics |
 | `pyproject.toml`    | Package metadata + dependencies (`pip install -e .`) |
 | `skills/`           | Skill markdown the actor and critic load at runtime: `writing-specs`, `changing-notebooks`, `running-notebooks`, `writing-reports`, `suggesting-remedies` |
 | `configs/`          | YAML config for the smoketest (`smoketest.yaml`) and XGBoost hyperparams (`xgboost.yaml`) |
 | `plans/`            | Pre-analysis plans (markdown) — input to `actor.draft` |
 | `specs/`            | Generated and revised specs (`specs/{plan}/iter_NN.yaml`) |
 | `output/`           | Per-run artifacts: `spec.yaml`, `results.json`, executed `.ipynb`, `oci_report.md`, `critique.json` |
-| `evals/`            | Two evaluation suites: `evals/smoketest/` (77-DGP ACIC 2016 battery + judge + benchmark plots) and `evals/baseline_vs_scaffolded/` (scaffolded vs unscaffolded LLM head-to-head). See `evals/README.md` for the index. |
+| `evals/`            | Evaluation suites: `evals/smoketest/` (77-DGP ACIC 2016 battery + judge + benchmark plots); `evals/baseline_vs_scaffolded/`, `evals/plm/`, and `evals/hte/` (shared five-arm capability ablation — prompt-only through full scaffolding — for ATT, partially-linear θ, and within-group CATE contrast respectively). See `evals/README.md` for the index. |
 | `eval_datasets/`    | ACIC 2016 datasets — gitignored; fetched separately (see [SETUP.md](SETUP.md)) or generated synthetically. Symlinked at `evals/acic2016/` |
-| `examples/`         | Example spec (`eval_spec.yaml`) |
+| `examples/`         | Example specs: `eval_spec.yaml` (ATT), `plm_spec.yaml`, `hte_spec.yaml` |
 | `CLAUDE.md`         | Repo-level instructions for Claude when editing this codebase |
 | `SETUP.md`          | Environment setup (notebook venv, agent venv, API key) |
 
@@ -207,13 +207,17 @@ Reproduce with `python -m evals.baseline_vs_scaffolded.run --seed 42 --n-studies
   `shap` dependency references the removed `np.bool8`.
 - **CPU-only XGBoost.** Hyperparameters live in `configs/xgboost.yaml`; a
   GPU build of XGBoost would work but is not wired up.
-- **One analysis notebook.** `notebooks/econml.ipynb` is the only estimator
-  shipped — it's an EconML DRLearner with cross-fitted XGBoost nuisances.
-  Other estimators (CausalForest, doubly-robust IPW, BART, ...) would need
-  a new notebook and a small spec change.
-- **ACIC 2016 schema.** The notebook expects `evals/acic2016/x.csv` plus
-  `evals/acic2016/<treatment>/zymu_<response>.csv` with columns
-  `z, y0, y1, mu0, mu1`. Other datasets need a different loader.
+- **Three analysis notebooks.** `notebooks/econml.ipynb` (ATE/ATT/ATO on
+  ACIC 2016), `notebooks/plm.ipynb` (partially-linear θ), and
+  `notebooks/econml-hte.ipynb` (within-group CATE contrast) are what's
+  shipped, each an EconML DRLearner/DML estimator with cross-fitted XGBoost
+  nuisances. Other estimators (CausalForest, doubly-robust IPW, BART, ...)
+  or estimands would need a new notebook and a small spec change.
+- **Fixed dataset schemas.** `econml.ipynb` expects `evals/acic2016/x.csv`
+  plus `evals/acic2016/<treatment>/zymu_<response>.csv` with columns
+  `z, y0, y1, mu0, mu1`; `plm.ipynb` and `econml-hte.ipynb` expect the
+  schemas documented in `plans/plm.md` and `plans/hte.md` respectively.
+  Other datasets need a different loader.
 - **Anthropic API required.** Actor / Critic / baseline path call the
   Claude Messages API; set `ANTHROPIC_API_KEY` (and optionally
   `ANTHROPIC_BASE_URL` to route through a proxy).

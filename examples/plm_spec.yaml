@@ -1,0 +1,49 @@
+# Example spec for the PLM (DoubleML) notebook.
+#
+# This file parameterizes notebooks/plm.ipynb for a single synthetic dataset.
+# It maps directly to the notebook's top-level configuration cell (keys are
+# uppercased and injected by oci_agent.nb_runner at run time).
+#
+# The notebook detects whether the outcome is binary or continuous and picks
+# the estimator: DoubleMLPLR (identity-link theta) for a continuous outcome,
+# DoubleMLLPLR (partially linear logistic; log-odds theta) for a binary one.
+
+# ── Notebook ────────────────────────────────────────────────────────────────
+
+# Path (relative to repo root) to the analysis notebook this spec parameterizes.
+analysis_notebook: notebooks/plm.ipynb
+
+# ── Data ────────────────────────────────────────────────────────────────────
+
+# CSV to analyze, relative to the repo root. plm_config_01 is a logistic-outcome
+# dataset with a continuous treatment, so it exercises the DoubleMLLPLR branch.
+data_path: evals/plm/data/plm_config_01.csv
+
+# Treatment column(s) — the coefficient(s) theta to estimate.
+treatments:
+  - T
+
+# Outcome column.
+outcome: Y
+
+# ── Covariates ───────────────────────────────────────────────────────────────
+
+# Covariates to condition on. Must exclude the treatment and outcome columns.
+covariates:
+  - X0
+  - X1
+  - X2
+  - X3
+  - X4
+  - X5
+  - X6
+  - X7
+  - X8
+
+# ── Reproducibility / compute ─────────────────────────────────────────────────
+
+# Integer seed passed to the nuisance learners.
+seed: 1024
+
+# Max threads per XGBoost model.
+n_jobs: 4

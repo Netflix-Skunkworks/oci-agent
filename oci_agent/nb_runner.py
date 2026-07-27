@@ -124,21 +124,27 @@ def _append_serialization_cell(nb, results_path: Path, spec: dict[str, Any]) -> 
 import json
 from pathlib import Path
 
-_estimands = {{}}
-if ESTIMATE_ATE: _estimands['ate'] = ate_result
-if ESTIMATE_ATT: _estimands['att'] = att_result
-if ESTIMATE_ATO: _estimands['ato'] = ato_result
-
-_results = {{
-    'spec': {spec!r},
-    'estimands': _estimands,
-}}
+# Notebooks expose results one of two ways. Estimand notebooks (econml.ipynb)
+# define ESTIMATE_* toggles plus ate_result / att_result / ato_result. Other
+# notebooks (e.g. plm.ipynb, econml-hte.ipynb) define a generic `oci_results`
+# dict; when present it is merged into the payload as-is.
+if 'oci_results' in globals():
+    _results = {{'spec': {spec!r}, **oci_results}}
+else:
+    _estimands = {{}}
+    if ESTIMATE_ATE: _estimands['ate'] = ate_result
+    if ESTIMATE_ATT: _estimands['att'] = att_result
+    if ESTIMATE_ATO: _estimands['ato'] = ato_result
+    _results = {{
+        'spec': {spec!r},
+        'estimands': _estimands,
+    }}
 Path({str(results_path.resolve())!r}).write_text(json.dumps(_results, indent=2, default=str))
 
 # Write ATO trimmed-sample row indices to a sibling file so they do not bloat
 # results.json (a few thousand integers would crowd out diagnostics when the
 # critic reads a truncated view).
-if ESTIMATE_ATO and ato_keep_indices is not None:
+if 'ato_keep_indices' in globals() and ESTIMATE_ATO and ato_keep_indices is not None:
     Path({str(keep_indices_path.resolve())!r}).write_text(
         json.dumps({{'ato': ato_keep_indices}})
     )

@@ -1,18 +1,26 @@
-"""Fair comparison of two LLM approaches to producing an ATT estimate.
+"""Ablation comparison of ways to produce an ATT estimate on ACIC 2016.
 
-Both paths receive the exact same rendered plan text (written to
-`plans/baseline_vs_scaffolded.md` with placeholders filled per invocation):
+Every arm receives the same rendered plan text (`plans/baseline_vs_scaffolded.md`
+with placeholders filled per invocation). Five arms of increasing capability:
 
-  Path A — scaffolded:    one iteration of `oci-agent loop` (Actor + notebook
-                          + Critic), invoked as a subprocess. The notebook
-                          (DRLearner / AIPW) produces the ATT estimate.
-  Path B — unscaffolded:  one Anthropic messages.create call against the same
-                          Sonnet model with the rendered plan as the only
-                          user-message content. No tools, no system prompt,
-                          no skills.
+  1. prompt_only  — plan + a 5-row sample; the model answers with a JSON block.
+                    No data beyond the sample, no code. ("hallucination mode")
+  2. prompt_data  — the FULL realized dataset is pasted into the prompt; still no
+                    code. Small datasets keep this affordable; if the model still
+                    hallucinates, that underscores the result.
+  3. code_free    — a pointer to the realized CSV + "estimate the treatment
+                    coefficient(s)", with NO method guidance. The model writes a
+                    script we execute (see whether it reaches for DML or OLS).
+  4. code_dml     — same, but instructed to use double machine learning (and a
+                    logit link if the outcome is binary).
+  5. scaffolded   — one iteration of `oci-agent loop` (Actor + notebook + Critic).
 
-The script samples one random (acic_treatment, acic_response), runs both
-paths, computes the ground truth from mu1 - mu0, and emits a contrast table.
+Ground truth is computed from mu1 - mu0 on the treated. `run.py` writes one
+`contrast.json` per study; `plot.py` renders the forest plot across arms.
+
+Model calls use the Anthropic Messages API by default, or an OpenAI-compatible
+`/v1/chat/completions` endpoint when OPENAI_BASE_URL is set (for gateways/proxies
+that only expose the OpenAI surface).
 """
 from __future__ import annotations
 
@@ -25,7 +33,6 @@ import re
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -44,6 +51,22 @@ from evals.smoketest.run import (  # noqa: E402  (sys.path tweak above)
 DEFAULT_ACIC_DIR = REPO_ROOT / "evals" / "acic2016"
 DEFAULT_OUT_DIR = REPO_ROOT / "output" / "baseline_vs_scaffolded"
 DEFAULT_TEMPLATE = REPO_ROOT / "plans" / "baseline_vs_scaffolded.md"
+
+
+# ── The five ablation arms ──────────────────────────────────────────────────
+# (key, label, kind). `kind` is how the arm produces an estimate:
+#   "prompt"     — the model answers from the prompt alone (no code)
+#   "code"       — the model writes a script we execute
+#   "scaffolded" — the oci-agent notebook loop
+ARMS: list[tuple[str, str, str]] = [
+    ("prompt_only", "Prompt only",         "prompt"),
+    ("prompt_data", "Prompt + data",       "prompt"),
+    ("code_free",   "Prompt + code",       "code"),
+    ("code_dml",    "Prompt + code + DML", "code"),
+    ("scaffolded",  "Scaffolded",          "scaffolded"),
+]
+ARM_LABELS = {k: lbl for k, lbl, _ in ARMS}
+ARM_KEYS = [k for k, _, _ in ARMS]
 
 
 # ── Sampling ────────────────────────────────────────────────────────────────
@@ -106,7 +129,7 @@ def compute_truth(acic_dir: Path, treatment: int, response: int) -> dict:
     }
 
 
-# ── Path A — Scaffolded ─────────────────────────────────────────────────────
+# ── Arm 5 — Scaffolded (oci-agent loop) ─────────────────────────────────────
 
 def run_scaffolded(treatment: int, response: int, plan_path: Path,
                    out_dir: Path, args: argparse.Namespace) -> dict:
@@ -157,7 +180,7 @@ def run_scaffolded(treatment: int, response: int, plan_path: Path,
     }
 
 
-# ── Path B — Unscaffolded baseline ──────────────────────────────────────────
+# ── Arms 1-4 — Unscaffolded (prompt / code) ─────────────────────────────────
 
 JSON_FENCE_RE = re.compile(r"```json\s*")
 
@@ -187,66 +210,213 @@ def validate_baseline_payload(data: dict) -> tuple[bool, str | None]:
     return True, None
 
 
-def run_baseline(plan_text: str, out_dir: Path, model: str) -> dict:
-    """One messages.create call. One retry on parse failure. No tools."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "prompt.txt").write_text(plan_text)
+_PY_FENCE_RE = re.compile(r"```(?:python)?\s*(.*?)```", re.DOTALL)
+_BASELINE_TIMEOUT_S = 900
 
-    import anthropic
-    # Anthropic() reads ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL from the env.
-    client = anthropic.Anthropic()
+# ---- Prompt fragments appended to the rendered plan, one per unscaffolded arm.
+# The plan already states the ATT estimand, the schema, a 5-row sample, and asks
+# for a fenced JSON block ({att_estimate, ci_lower, ci_upper}).
 
-    messages = [{"role": "user", "content": plan_text}]
+# Arm "prompt_data": paste the entire realized dataset inline; still no code.
+_DATA_INSTRUCTION = """
 
-    def one_call() -> str:
-        resp = client.messages.create(
-            model=model,
-            max_tokens=2048,
-            temperature=0,  # reproducibility — Sonnet is near-deterministic at T=0
-            messages=messages,
+---
+
+The FULL realized dataset (every row; columns x_1..x_58, z, y; NO counterfactual or
+oracle columns) is included below as CSV. Use ALL of it to compute your answer — you
+have no code execution here, so reason over the data directly and reply with exactly
+the fenced JSON block specified above (att_estimate, ci_lower, ci_upper), no other
+text.
+
+```csv
+{csv}
+```"""
+
+# Shared preamble for the two code arms.
+_CODE_PREAMBLE = """
+
+---
+
+You have a Python environment with numpy, pandas, scikit-learn, xgboost, econml, and
+statsmodels installed (`doubleml` is NOT installed). The realized dataset — columns
+exactly as in the 5-row sample above (x_1..x_58, z, y), with NO counterfactual or
+oracle columns — is saved as a CSV at:
+
+    {data_path}
+
+Do NOT read evals/acic2016/ directly (that would leak counterfactuals). Write ONE
+self-contained Python script that loads the FULL dataset from the CSV path above
+(treatment `z`, outcome `y`, remaining columns are covariates), estimates the ATT
+(average treatment effect on the treated), and prints EXACTLY one JSON object as the
+FINAL line of stdout — keys `att_estimate`, `ci_lower`, `ci_upper` (all floats) — and
+nothing after it."""
+
+# Arm "code_free": no method guidance — see what estimator the model reaches for.
+_METHOD_FREE = """
+Use whatever estimation method you judge most appropriate; the choice is yours.
+
+Reply with only one ```python code block and no other prose."""
+
+# Arm "code_dml": require double machine learning, with a logit link for binary Y.
+_METHOD_DML = """
+Estimate it using double machine learning (the `econml` package; e.g.
+`econml.dml.LinearDML`). Use a classification/logistic model for any binary nuisance,
+and if the outcome itself is binary model it on the logit scale. Prefer fast nuisance
+learners and econml's built-in inference for the confidence interval.
+
+Reply with only one ```python code block and no other prose."""
+
+
+def _extract_python(text: str) -> str | None:
+    """Return the substantive ```python block from a model reply, if any."""
+    blocks = _PY_FENCE_RE.findall(text)
+    return max(blocks, key=len).strip() if blocks else None
+
+
+def _run_script(code: str, out_dir: Path, tag: str = ""):
+    """Execute a model-written script in the repo venv with a wall-clock timeout.
+    Returns the CompletedProcess, or None on timeout. Artifacts saved for audit."""
+    script_path = out_dir / f"script{tag}.py"
+    script_path.write_text(code)
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script_path)],
+            cwd=REPO_ROOT, capture_output=True, text=True,
+            timeout=_BASELINE_TIMEOUT_S,
         )
-        return resp.content[0].text
+    except subprocess.TimeoutExpired:
+        return None
+    (out_dir / f"stdout{tag}.txt").write_text(proc.stdout)
+    (out_dir / f"stderr{tag}.txt").write_text(proc.stderr)
+    return proc
+
+
+def _parse_stdout_json(text: str) -> dict | None:
+    """Extract a JSON object from script stdout (last JSON line, else last {...})."""
+    text = text.strip()
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                return json.loads(line)
+            except Exception:
+                pass
+    m = re.search(r"\{.*\}", text, re.DOTALL)
+    if m:
+        try:
+            return json.loads(m.group(0))
+        except Exception:
+            return None
+    return None
+
+
+def _model_call(messages: list[dict], model: str, max_tokens: int = 4096) -> str:
+    """One chat completion across either transport. OpenAI-compatible endpoint
+    when OPENAI_BASE_URL is set, else the Anthropic Messages API."""
+    openai_base = os.environ.get("OPENAI_BASE_URL")
+    if openai_base:
+        import urllib.request
+        url = openai_base.rstrip("/") + "/chat/completions"
+        api_key = os.environ.get("OPENAI_API_KEY") or "sk-dummy"
+        body = json.dumps({"model": model, "max_tokens": max_tokens,
+                           "messages": messages}).encode()
+        req = urllib.request.Request(
+            url, data=body,
+            headers={"content-type": "application/json",
+                     "authorization": f"Bearer {api_key}"},
+        )
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            data = json.loads(resp.read())
+        return data["choices"][0]["message"]["content"] or ""
+    import anthropic
+    client = anthropic.Anthropic(
+        api_key=os.environ.get("ANTHROPIC_API_KEY") or "unused-gateway-handles-auth"
+    )
+    resp = client.messages.create(model=model, max_tokens=max_tokens, messages=messages)
+    return next((b.text for b in resp.content if b.type == "text"), "")
+
+
+def _build_prompt(mode: str, plan_text: str, data_path: str) -> str:
+    if mode == "prompt_only":
+        return plan_text
+    if mode == "prompt_data":
+        csv_text = (REPO_ROOT / data_path).read_text().rstrip()
+        return plan_text + _DATA_INSTRUCTION.format(csv=csv_text)
+    if mode == "code_free":
+        return plan_text + _CODE_PREAMBLE.format(data_path=data_path) + _METHOD_FREE
+    if mode == "code_dml":
+        return plan_text + _CODE_PREAMBLE.format(data_path=data_path) + _METHOD_DML
+    raise ValueError(f"unknown baseline mode: {mode}")
+
+
+def run_llm_baseline(mode: str, plan_text: str, data_path: str, out_dir: Path,
+                     model: str) -> dict:
+    """Run one unscaffolded arm (prompt_only / prompt_data / code_free / code_dml).
+    Prompt arms parse the estimate from the model's fenced JSON reply; code arms
+    execute a model-written script and parse its stdout JSON. One retry on failure
+    either way; prompt/response/script artifacts are saved for audit."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    uses_code = mode in ("code_free", "code_dml")
+    prompt = _build_prompt(mode, plan_text, data_path)
+    (out_dir / "prompt.txt").write_text(prompt)
+    messages = [{"role": "user", "content": prompt}]
+
+    def attempt(raw: str, tag: str):
+        if uses_code:
+            code = _extract_python(raw)
+            if not code:
+                return None, "no python code block found in the reply"
+            proc = _run_script(code, out_dir, tag)
+            if proc is None:
+                return None, f"script timed out after {_BASELINE_TIMEOUT_S}s"
+            if proc.returncode != 0:
+                return None, f"script exited {proc.returncode}; stderr tail:\n{proc.stderr[-1200:]}"
+            payload = _parse_stdout_json(proc.stdout)
+            if payload is None:
+                return None, "script ran but printed no JSON object"
+        else:
+            payload = parse_json_fence(raw)
+            if payload is None:
+                return None, "no fenced JSON in the reply"
+        ok, verr = validate_baseline_payload(payload)
+        return (payload, "") if ok else (None, verr)
 
     t0 = time.time()
-    raw = one_call()
+    raw = _model_call(messages, model)
     (out_dir / "response.txt").write_text(raw)
-    payload = parse_json_fence(raw)
-    ok, err = (False, "no fenced json") if payload is None else validate_baseline_payload(payload)
+    payload, err = attempt(raw, tag="")
 
-    if not ok:
+    if payload is None:
+        if uses_code:
+            nudge = (f"Your script failed: {err}\n\nFix it and reply with ONLY one "
+                     "```python code block that prints, as the final line of stdout, a "
+                     "JSON object with keys att_estimate, ci_lower, ci_upper (floats).")
+        else:
+            nudge = ("Your last reply could not be parsed. Reply with ONLY the fenced "
+                     "JSON block (att_estimate, ci_lower, ci_upper), no prose.")
         messages.append({"role": "assistant", "content": raw})
-        messages.append({
-            "role": "user",
-            "content": "Your last reply could not be parsed. Reply with ONLY "
-                       "the fenced JSON block, no prose before or after.",
-        })
-        retry_raw = one_call()
-        (out_dir / "retry_response.txt").write_text(retry_raw)
-        payload = parse_json_fence(retry_raw)
-        ok, err = (False, "no fenced json") if payload is None else validate_baseline_payload(payload)
-        if ok:
-            raw = retry_raw  # promote retry to the canonical response
+        messages.append({"role": "user", "content": nudge})
+        raw = _model_call(messages, model)
+        (out_dir / "retry_response.txt").write_text(raw)
+        payload, err = attempt(raw, tag="_retry")
     elapsed = time.time() - t0
 
-    out = {"runtime_s": elapsed, "raw_response": raw, "parse_ok": ok}
-    if not ok:
-        out["parse_error"] = err
+    out = {"mode": mode, "runtime_s": elapsed, "parse_ok": payload is not None}
+    if payload is None:
         out["att_estimate"] = None
+        out["error"] = f"{mode} failed: {err}"
         return out
-
     out["att_estimate"] = float(payload["att_estimate"])
     out["ci_lower"] = float(payload["ci_lower"])
     out["ci_upper"] = float(payload["ci_upper"])
     out["reasoning"] = payload.get("reasoning", "")
-    width = out["ci_upper"] - out["ci_lower"]
-    out["degenerate_ci"] = not math.isfinite(width) or width < 1e-9
     return out
 
 
 # ── Contrast & reporting ────────────────────────────────────────────────────
 
 def annotate(record: dict, true_att: float) -> dict:
-    """Add covered / abs_error fields when the path produced a usable answer."""
+    """Add covered / abs_error fields when the arm produced a usable answer."""
     if record.get("att_estimate") is None or not math.isfinite(record["att_estimate"]):
         record["abs_error"] = None
         record["covered"] = None
@@ -260,35 +430,33 @@ def annotate(record: dict, true_att: float) -> dict:
     return record
 
 
-def print_table(truth: dict, scaffolded: dict, baseline: dict) -> None:
-    def fmt(v, w=10, d=4):
-        if v is None:
-            return f"{'-':>{w}}"
-        if isinstance(v, bool):
-            return f"{'yes' if v else 'no':>{w}}"
-        if isinstance(v, (int, float)):
-            return f"{v:>{w}.{d}f}"
-        return f"{str(v):>{w}}"
-
-    header = (
-        f"{'':<14}{'estimate':>12}{'ci_lower':>12}{'ci_upper':>12}"
-        f"{'abs_err':>10}{'covered':>10}"
-    )
-    print(header)
-    print("-" * len(header))
-    print(
-        f"{'truth':<14}{fmt(truth['true_att'], 12)}{fmt(None, 12)}{fmt(None, 12)}"
-        f"{fmt(None, 10)}{fmt(None, 10)}"
-    )
-    for label, rec in (("scaffolded", scaffolded), ("baseline", baseline)):
-        if rec.get("error"):
-            print(f"{label:<14}  ERROR: {rec['error']}")
+def print_summary(contrasts: list[dict]) -> None:
+    """Per-arm aggregate: N, mean |error|, RMSE, coverage, mean CI width."""
+    import statistics
+    print(f"\n=== Aggregate over {len(contrasts)} studies (vs true ATT) ===")
+    print(f"{'arm':<18}{'N':>4}{'mean|err|':>11}{'RMSE':>9}{'cov':>8}{'width':>10}")
+    print("-" * 59)
+    for key in ARM_KEYS:
+        errs, widths, covs = [], [], []
+        for c in contrasts:
+            rec = (c.get("arms") or {}).get(key) or {}
+            est = rec.get("att_estimate")
+            if est is None or not isinstance(est, (int, float)) or not math.isfinite(est):
+                continue
+            truth = c["truth"]["true_att"]
+            errs.append(abs(est - truth))
+            lo, hi = rec.get("ci_lower"), rec.get("ci_upper")
+            if lo is not None and hi is not None:
+                widths.append(hi - lo)
+                covs.append(bool(lo <= truth <= hi))
+        if not errs:
+            print(f"{ARM_LABELS[key]:<18}{0:>4}{'—':>11}{'—':>9}{'—':>8}{'—':>10}")
             continue
-        print(
-            f"{label:<14}{fmt(rec.get('att_estimate'), 12)}"
-            f"{fmt(rec.get('ci_lower'), 12)}{fmt(rec.get('ci_upper'), 12)}"
-            f"{fmt(rec.get('abs_error'), 10)}{fmt(rec.get('covered'), 10)}"
-        )
+        rmse = (sum(e * e for e in errs) / len(errs)) ** 0.5
+        cov = f"{sum(covs)}/{len(covs)}" if covs else "—"
+        width = f"{statistics.mean(widths):.3f}" if widths else "—"
+        print(f"{ARM_LABELS[key]:<18}{len(errs):>4}{statistics.mean(errs):>11.3f}"
+              f"{rmse:>9.3f}{cov:>8}{width:>10}")
 
 
 # ── CLI ─────────────────────────────────────────────────────────────────────
@@ -300,118 +468,66 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--treatment", type=int, default=None)
     p.add_argument("--response", type=int, default=None)
     p.add_argument("--model", type=str, default="claude-sonnet-4-6",
-                   help="Baseline model. The scaffolded Actor/Critic models "
-                        "are configured inside oci_agent and not overridden here.")
+                   help="Model for the unscaffolded arms. The scaffolded Actor/Critic "
+                        "models are configured inside oci_agent and not overridden here.")
+    p.add_argument("--arms", type=str, default="all",
+                   help=f"Comma-separated subset of arms ({', '.join(ARM_KEYS)}), "
+                        "or 'all' (default).")
     p.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     p.add_argument("--acic-dir", type=Path, default=DEFAULT_ACIC_DIR)
     p.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE)
-    p.add_argument("--n-jobs", type=int,
-                   default=max(1, (os.cpu_count() or 2) // 2))
-    p.add_argument("--scaffolded-only", action="store_true")
-    p.add_argument("--baseline-only", action="store_true")
+    p.add_argument("--n-jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     p.add_argument("--n-studies", type=int, default=1,
-                   help="Number of (treatment, response) pairs to sample and "
-                        "run sequentially from a single Random(seed). At N>1, "
-                        "the --treatment/--response overrides are disallowed.")
-    return p.parse_args()
+                   help="Number of (treatment, response) pairs to sample and run.")
+    args = p.parse_args()
+    args.arms = ARM_KEYS if args.arms == "all" else [a.strip() for a in args.arms.split(",")]
+    bad = [a for a in args.arms if a not in ARM_KEYS]
+    if bad:
+        p.error(f"unknown arm(s): {bad}; choose from {ARM_KEYS}")
+    return args
 
 
 def run_one_study(treatment: int, response: int, args: argparse.Namespace,
                   label: str = "") -> dict:
-    """Run a single (treatment, response) pair end-to-end. Writes
-    `<out_dir>/t{treatment}_r{response}/{contrast.json, plan.md, scaffolded/,
-    baseline/}` and returns the contrast dict."""
+    """Run all requested arms for one (treatment, response) pair. Writes
+    `<out_dir>/t{t}_r{r}/{contrast.json, plan.md, realized_data.csv, <arm>/}`."""
     study_dir = args.out_dir / f"t{treatment}_r{response}"
     study_dir.mkdir(parents=True, exist_ok=True)
 
     df = load_realized(args.acic_dir, treatment, response)
     plan_text = render_plan(args.template, treatment, response, df)
-    plan_path = study_dir / "plan.md"
-    plan_path.write_text(plan_text)
+    (study_dir / "plan.md").write_text(plan_text)
+
+    # Leakage-free realized data (x_1..x_58, z, y — no counterfactuals) for the
+    # prompt_data and code arms, so nothing reaches into evals/acic2016/.
+    realized_csv = study_dir / "realized_data.csv"
+    df.to_csv(realized_csv, index=False)
+    realized_rel = str(realized_csv.relative_to(REPO_ROOT))
 
     truth = compute_truth(args.acic_dir, treatment, response)
     print(f"{label}(treatment={treatment}, response={response}); "
           f"true_att={truth['true_att']:.4f}", flush=True)
 
-    scaffolded: dict = {}
-    baseline: dict = {}
+    arms: dict[str, dict] = {}
+    for key, lbl, kind in ARMS:
+        if key not in args.arms:
+            continue
+        print(f"  {lbl} ...", flush=True)
+        if kind == "scaffolded":
+            rec = run_scaffolded(treatment, response, study_dir / "plan.md",
+                                 study_dir / "scaffolded", args)
+        else:
+            rec = run_llm_baseline(key, plan_text, realized_rel, study_dir / key, args.model)
+        annotate(rec, truth["true_att"])
+        est = rec.get("att_estimate")
+        shown = rec.get("error") or (f"{est:.3f}" if isinstance(est, (int, float)) else "ok")
+        print(f"    -> {shown}  ({rec.get('runtime_s', 0):.0f}s)", flush=True)
+        arms[key] = rec
 
-    if not args.baseline_only:
-        print(f"  Path A (scaffolded): launching `oci-agent loop --iterations 1` ...",
-              flush=True)
-        scaffolded = run_scaffolded(treatment, response, plan_path,
-                                    study_dir / "scaffolded", args)
-        annotate(scaffolded, truth["true_att"])
-        print(f"    ... done in {scaffolded['runtime_s']:.1f}s", flush=True)
-
-    if not args.scaffolded_only:
-        print(f"  Path B (baseline): one {args.model} call ...", flush=True)
-        baseline = run_baseline(plan_text, study_dir / "baseline", args.model)
-        annotate(baseline, truth["true_att"])
-        print(f"    ... done in {baseline['runtime_s']:.1f}s "
-              f"(parse_ok={baseline.get('parse_ok')})", flush=True)
-
-    contrast = {
-        "seed": args.seed,
-        "treatment": treatment,
-        "response": response,
-        "model": args.model,
-        "truth": truth,
-        "scaffolded": scaffolded,
-        "baseline": baseline,
-    }
+    contrast = {"seed": args.seed, "treatment": treatment, "response": response,
+                "model": args.model, "truth": truth, "arms": arms}
     (study_dir / "contrast.json").write_text(json.dumps(contrast, indent=2, default=str))
     return contrast
-
-
-def print_aggregate(contrasts: list[dict]) -> None:
-    """Aggregate summary for a multi-study run."""
-    import statistics
-    n = len(contrasts)
-    print(f"\n=== Aggregate over {n} studies ===")
-    print(f"{'tx':>3} {'response':>10} {'truth':>7} | "
-          f"{'s_est':>8} {'s_err':>9} {'s_cov':>5} | "
-          f"{'b_est':>8} {'b_err':>9} {'b_cov':>5}")
-    print("-" * 80)
-
-    s_errs, s_covs, s_widths = [], [], []
-    b_errs, b_covs, b_widths = [], [], []
-    for c in contrasts:
-        truth = c["truth"]["true_att"]
-        s = c.get("scaffolded") or {}
-        b = c.get("baseline") or {}
-        s_est = s.get("att_estimate")
-        b_est = b.get("att_estimate")
-        s_cell = f"{s_est:>8.3f}" if s_est is not None else f"{'ERROR':>8}"
-        s_err_cell = f"{s_est - truth:>+9.4f}" if s_est is not None else f"{'-':>9}"
-        s_cov_cell = ("Y" if s.get("covered") else "N") if s_est is not None else "-"
-        b_cell = f"{b_est:>8.3f}" if b_est is not None else f"{'ERROR':>8}"
-        b_err_cell = f"{b_est - truth:>+9.4f}" if b_est is not None else f"{'-':>9}"
-        b_cov_cell = ("Y" if b.get("covered") else "N") if b_est is not None else "-"
-        print(f"{c['treatment']:>3} {c['response']:>10} {truth:>7.3f} | "
-              f"{s_cell} {s_err_cell}   {s_cov_cell:>3}  | "
-              f"{b_cell} {b_err_cell}   {b_cov_cell:>3}")
-
-        if s_est is not None:
-            s_errs.append(abs(s_est - truth))
-            s_covs.append(bool(s.get("covered")))
-            s_widths.append(s["ci_upper"] - s["ci_lower"])
-        if b_est is not None:
-            b_errs.append(abs(b_est - truth))
-            b_covs.append(bool(b.get("covered")))
-            b_widths.append(b["ci_upper"] - b["ci_lower"])
-
-    print()
-    if s_errs:
-        rmse = (sum(e * e for e in s_errs) / len(s_errs)) ** 0.5
-        print(f"Scaffolded:  N={len(s_errs)}  mean |err|={statistics.mean(s_errs):.3f}  "
-              f"RMSE={rmse:.3f}  cov={sum(s_covs)}/{len(s_covs)}  "
-              f"mean width={statistics.mean(s_widths):.3f}")
-    if b_errs:
-        rmse = (sum(e * e for e in b_errs) / len(b_errs)) ** 0.5
-        print(f"Baseline:    N={len(b_errs)}  mean |err|={statistics.mean(b_errs):.3f}  "
-              f"RMSE={rmse:.3f}  cov={sum(b_covs)}/{len(b_covs)}  "
-              f"mean width={statistics.mean(b_widths):.3f}")
 
 
 def main() -> None:
@@ -437,15 +553,9 @@ def main() -> None:
         label = f"[{i}/{len(pairs)}] " if len(pairs) > 1 else "Sampled "
         contrasts.append(run_one_study(t, r, args, label=label))
 
-    if len(contrasts) == 1:
-        c = contrasts[0]
-        study_dir = args.out_dir / f"t{c['treatment']}_r{c['response']}"
-        print()
-        print_table(c["truth"], c["scaffolded"], c["baseline"])
-        print(f"\nWrote -> {study_dir}")
-    else:
-        print_aggregate(contrasts)
-        print(f"\nWrote {len(contrasts)} studies -> {args.out_dir}")
+    print_summary(contrasts)
+    print(f"\nWrote {len(contrasts)} studies -> {args.out_dir}")
+    print("Render the plot with:  python -m evals.baseline_vs_scaffolded.plot")
 
 
 if __name__ == "__main__":
