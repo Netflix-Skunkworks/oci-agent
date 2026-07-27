@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: "If you use this software, consider citing this repository, the ACIC 2016 benchmark, and EconML."
+message: "If you use this software, please cite the accompanying paper, as well as this repository, the ACIC 2016 benchmark, and EconML."
 title: "Observational Causal Inference Agent"
 type: software
 authors:
@@ -15,6 +15,24 @@ keywords:
   - DRLearner
   - actor-critic
   - LLM-agents
+
+preferred-citation:
+  type: article
+  title: "A Human-Augmenting Agentic Workflow for Observational Causal Inference"
+  authors:
+    - family-names: Chou
+      given-names: Winston
+    - family-names: Alexandre
+      given-names: Adrien
+    - family-names: Olds
+      given-names: Lars
+    - family-names: Zhang
+      given-names: Yi
+    - family-names: Kallus
+      given-names: Nathan
+  year: 2026
+  url: "https://arxiv.org/abs/2607.22443"
+  notes: "Paper describing this software and its evaluation on internal Netflix case studies and public benchmarks."
 
 references:
   - type: article
